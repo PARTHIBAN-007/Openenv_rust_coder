@@ -49,7 +49,7 @@ The environment returns detailed feedback after each submission:
 | Field                  | Type        | Description                                         |
 |------------------------|-------------|-----------------------------------------------------|
 | `problem_description`  | string      | Task requirements and context                       |
-| `starter_code`         | string      | The intentionally broken code to fix                |
+| `header_section`       | string      | LeetCode-style scaffold (imports + signatures/types) |
 | `compilation_success`  | bool        | Whether `rustc` compiled the submitted code         |
 | `compilation_output`   | string      | Raw compiler errors and warnings                    |
 | `test_results`         | list[dict]  | Per-test pass/fail results with error details       |
@@ -213,6 +213,12 @@ rust_coder/
 ├── inference.py                   # Baseline inference script (entry point)
 ├── __init__.py                    # Package exports
 └── server/
-    ├── app.py                     # FastAPI + Gradio server
+    ├── app.py                     # FastAPI OpenEnv server entrypoint
     └── rust_coder_environment.py  # Core environment logic
 ```
+
+## HF Space runtime model
+
+- The Hugging Face Space serves the environment via `uvicorn server.app:app` (see `openenv.yaml` and `Dockerfile`).
+- The built-in OpenEnv web UI may send an empty action on Step; this environment supports that by auto-calling the LLM when `action.code` is empty (unless disabled via `AUTO_LLM_ON_EMPTY_STEP=0`).
+- `inference.py` is the required baseline runner used by the validator/judge. It connects to the running Space and drives `reset()`/`step()` in a loop, emitting strict `[START]`/`[STEP]`/`[END]` stdout lines.

@@ -24,7 +24,7 @@ class RustCoderObservation(Observation):
     """Observation space for the Rust Coder environment."""
 
     problem_description: str = Field(default="", description="The text description of the current coding task, including requirements.")
-    starter_code: str = Field(default="", description="The specific Rust code snippet that needs fixing for this task.")
+    header_section: str = Field(default="", description="LeetCode-style header/scaffold (imports + signatures/types) for deterministic evaluation.")
     compilation_success: bool = Field(default=False, description="Binary flag indicating if the last submission compiled.")
     compilation_output: str = Field(default="", description="Raw stdout/stderr from the rustc compiler.")
     test_results: list[dict] = Field(default_factory=list, description="A list of results from automated test assertions.")

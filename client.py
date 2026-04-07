@@ -44,7 +44,7 @@ class RustCoderEnv(
         obs_data = payload.get("observation", {})
         observation = RustCoderObservation(
             problem_description=obs_data.get("problem_description", ""),
-            starter_code=obs_data.get("starter_code", ""),
+            header_section=obs_data.get("header_section", ""),
             compilation_success=obs_data.get("compilation_success", False),
             compilation_output=obs_data.get("compilation_output", ""),
             test_results=obs_data.get("test_results", []),

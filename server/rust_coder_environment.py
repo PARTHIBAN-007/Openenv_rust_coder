@@ -6,17 +6,19 @@ Multi-dimensional reward system: Compilation(40%), Correctness(20%),
 Coverage(20%), Elegance(10%), Efficiency(10%).
 """
 
-import json
 import os
 import re
 import subprocess
 import tempfile
 import time
+import logging
+import json
 from typing import Dict, List, Optional, Tuple
 
 from openenv.core.env_server.interfaces import Environment
 
 from models import RustCoderAction, RustCoderObservation
+from openai import OpenAI
 
 
 # Resolve problems.json: look in same dir as this file, then parent
@@ -63,6 +65,7 @@ class RustCoderEnvironment(Environment):
 
     def __init__(self) -> None:
         """Initialize environment and load problems from JSON."""
+        self._logger = logging.getLogger("rust_coder.env")
         self.problems: List[Dict] = self._load_problems()
         self.current_problem_idx: int = 0
         self.step_count: int = 0
@@ -102,7 +105,7 @@ class RustCoderEnvironment(Environment):
 
         return RustCoderObservation(
             problem_description=problem["description"],
-            starter_code=problem["starter_code"],
+            header_section=problem.get("header_section", ""),
             compilation_success=False,
             compilation_output="",
             test_results=[],
@@ -116,30 +119,114 @@ class RustCoderEnvironment(Environment):
         self.step_count += 1
         problem = self.problems[self.current_problem_idx]
         code = action.code
+        header = problem.get("header_section", "")
 
         if not code.strip():
-            # Invalid/empty submission: do not advance the problem index.
-            done = False
-            return RustCoderObservation(
-                problem_description=problem["description"],
-                starter_code=problem.get("starter_code", ""),
-                compilation_success=False,
-                compilation_output="Error: no code submitted.",
-                test_results=[],
-                reward_breakdown={
-                    "compilation": 0.0,
-                    "correctness": 0.0,
-                    "coverage": 0.0,
-                    "elegance": 0.0,
-                    "efficiency": 0.0,
-                },
-                done=done,
-                reward=0.0,
-            )
+            # Some UIs may "step" without providing an action payload.
+            # Optionally auto-generate code via LLM so the UI can still progress.
+            # Default ON (because the hosted UI "Step" provides no code).
+            # To disable: set AUTO_LLM_ON_EMPTY_STEP=0/false/no.
+            auto_llm_cfg = (os.getenv("AUTO_LLM_ON_EMPTY_STEP") or "1").strip().lower()
+            auto_llm = auto_llm_cfg not in {"0", "false", "no", "n", "off"}
+            if auto_llm:
+                model = os.getenv("MODEL_NAME") or "Qwen/Qwen2.5-72B-Instruct"
+                base_url = os.getenv("API_BASE_URL") or "https://router.huggingface.co/v1"
+                token = os.getenv("HF_TOKEN") or os.getenv("API_KEY")
+                prompt = problem.get("description", "")
+                header = problem.get("header_section", "")
+                if header:
+                    prompt += f"\n\nHeader Section (must be included verbatim in your final code):\n```rust\n{header}\n```"
+                self._logger.info(
+                    "Auto-LLM on empty step: model=%s base_url=%s prompt_chars=%d token_present=%s",
+                    model,
+                    base_url,
+                    len(prompt),
+                    bool(token),
+                )
+
+                if not token:
+                    self._logger.error("AUTO_LLM_ON_EMPTY_STEP enabled but HF_TOKEN/API_KEY missing.")
+                    return RustCoderObservation(
+                        problem_description=problem.get("description", ""),
+                        header_section=problem.get("header_section", ""),
+                        compilation_success=False,
+                        compilation_output="Error: AUTO_LLM_ON_EMPTY_STEP enabled but HF_TOKEN/API_KEY is missing.",
+                        test_results=[],
+                        reward_breakdown={
+                            "compilation": 0.0,
+                            "correctness": 0.0,
+                            "coverage": 0.0,
+                            "elegance": 0.0,
+                            "efficiency": 0.0,
+                        },
+                        done=False,
+                        reward=0.0,
+                    )
+                try:
+                    client_llm = OpenAI(base_url=base_url, api_key=token)
+                    completion = client_llm.chat.completions.create(
+                        model=model,
+                        messages=[
+                            {"role": "system", "content": "You are a senior Rust engineer. Return ONLY the complete Rust code file. No explanation."},
+                            {"role": "user", "content": prompt + "\n\nReturn the COMPLETE Rust code, including the header section above."},
+                        ],
+                        temperature=0.1,
+                    )
+                    text = (completion.choices[0].message.content or "").strip()
+                    if "```rust" in text:
+                        text = text.split("```rust")[1].split("```")[0]
+                    elif "```" in text:
+                        text = text.split("```")[1].split("```")[0]
+                    text = text.strip()
+                    if text:
+                        code = text
+                        self._logger.info("Auto-LLM generated code chars=%d", len(code))
+                    else:
+                        self._logger.warning("Auto-LLM returned empty after cleanup.")
+                except Exception as e:
+                    self._logger.exception("Auto-LLM call failed.")
+
+            if not code.strip():
+                # Invalid/empty submission: do not advance the problem index.
+                self._logger.warning(
+                    "Empty code submitted step_count=%d problem_id=%s title=%s",
+                    self.step_count,
+                    problem.get("id"),
+                    problem.get("title"),
+                )
+                # Episode is not finished; allow retry on same problem.
+                done = False
+                return RustCoderObservation(
+                    problem_description=problem["description"],
+                    header_section=problem.get("header_section", ""),
+                    compilation_success=False,
+                    compilation_output="Error: no code submitted.",
+                    test_results=[],
+                    reward_breakdown={
+                        "compilation": 0.0,
+                        "correctness": 0.0,
+                        "coverage": 0.0,
+                        "elegance": 0.0,
+                        "efficiency": 0.0,
+                    },
+                    done=done,
+                    reward=0.0,
+                )
+
+        # LeetCode-style header_section is provided as a scaffold/hint in the observation
+        # and in the prompt, but we do NOT require it to appear verbatim in submissions.
+        # Correctness is enforced by compilation + the problem's tests.
 
         # ── 1. Compilation (40%) ──────────────────────────────────────
         compilation_success, compilation_output = self._compile_check(code)
         r_compilation = 1.0 if compilation_success else 0.0
+        # Warnings are not compilation errors in Rust, but they indicate lower quality.
+        # Penalize compilation score slightly when warnings are present.
+        warning_count = 0
+        if compilation_output:
+            warning_count = len(re.findall(r'(?m)^warning:', compilation_output))
+            if compilation_success and warning_count > 0:
+                r_compilation = max(0.6, 1.0 - min(0.05 * warning_count, 0.4))
 
         # ── 2. Correctness + Coverage (20% each) ─────────────────────
         test_results: List[Dict] = []
@@ -160,13 +247,19 @@ class RustCoderEnvironment(Environment):
                 r_coverage    = 1.0
 
         # ── 3. Elegance (10%) ─────────────────────────────────────────
-        r_elegance = self._score_elegance(code)
+        # Only score elegance for code that compiles; otherwise it can
+        # incorrectly award points for non-compiling submissions.
+        r_elegance = self._score_elegance(code) if compilation_success else 0.0
+        if compilation_success and warning_count > 0:
+            r_elegance = max(0.0, round(r_elegance - min(0.02 * warning_count, 0.2), 4))
 
         # ── 4. Efficiency (10%) ───────────────────────────────────────
         baseline_ms: float = problem.get("performance_baseline_ms", 100.0)
         r_efficiency = 0.0
         if compilation_success:
             r_efficiency = self._score_efficiency(code, baseline_ms)
+            if warning_count > 0:
+                r_efficiency = max(0.0, round(r_efficiency - min(0.02 * warning_count, 0.2), 4))
 
         # ── Total reward ──────────────────────────────────────────────
         reward_breakdown = {
@@ -176,30 +269,45 @@ class RustCoderEnvironment(Environment):
             "elegance":     round(r_elegance,     4),
             "efficiency":   round(r_efficiency,   4),
         }
-        # Calculate weighted total reward
-        total_reward = round(
-            r_compilation * 0.40
-            + r_correctness * 0.20
-            + r_coverage    * 0.20
-            + r_elegance    * 0.10
-            + r_efficiency  * 0.10,
-            4,
-        )
+        # Calculate weighted total reward.
+        # Hard rule: if it doesn't compile, total reward must be 0.0.
+        if not compilation_success:
+            total_reward = 0.0
+        else:
+            total_reward = round(
+                r_compilation * 0.40
+                + r_correctness * 0.20
+                + r_coverage    * 0.20
+                + r_elegance    * 0.10
+                + r_efficiency  * 0.10,
+                4,
+            )
 
         # ── Advance Logic ─────────────────────────────────────────────
+        # One step = one evaluated task. We advance to the next task, and the episode
+        # ends only after the final task has been evaluated.
         self.current_problem_idx += 1
         done = self.current_problem_idx >= len(self.problems)
         
         next_prob_desc = "--- ALL TASKS COMPLETED in this episode ---"
-        next_starter = ""
+        next_header = ""
         if not done:
             next_prob = self.problems[self.current_problem_idx]
             next_prob_desc = f"--- NEXT TASK: {next_prob['title']} ---\n\n{next_prob['description']}"
-            next_starter = next_prob['starter_code']
+            next_header = next_prob.get("header_section", "")
+
+        # IMPORTANT: The compilation/test results correspond to the code evaluated
+        # on `problem` (the current task), while the UI should also know what's next.
+        # To avoid confusion, include both "evaluated" and "next" in the description.
+        response_problem_desc = (
+            f"--- EVALUATED TASK: {problem.get('title', '')} ---\n\n"
+            f"{problem.get('description', '')}\n\n"
+            f"{next_prob_desc}"
+        )
 
         return RustCoderObservation(
-            problem_description=next_prob_desc,
-            starter_code=next_starter,
+            problem_description=response_problem_desc,
+            header_section=next_header,
             compilation_success=compilation_success,
             compilation_output=compilation_output[:2000],   # cap length
             test_results=test_results,
