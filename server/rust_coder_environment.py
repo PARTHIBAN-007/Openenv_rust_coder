@@ -117,6 +117,26 @@ class RustCoderEnvironment(Environment):
         problem = self.problems[self.current_problem_idx]
         code = action.code
 
+        if not code.strip():
+            # Invalid/empty submission: do not advance the problem index.
+            done = False
+            return RustCoderObservation(
+                problem_description=problem["description"],
+                starter_code=problem.get("starter_code", ""),
+                compilation_success=False,
+                compilation_output="Error: no code submitted.",
+                test_results=[],
+                reward_breakdown={
+                    "compilation": 0.0,
+                    "correctness": 0.0,
+                    "coverage": 0.0,
+                    "elegance": 0.0,
+                    "efficiency": 0.0,
+                },
+                done=done,
+                reward=0.0,
+            )
+
         # ── 1. Compilation (40%) ──────────────────────────────────────
         compilation_success, compilation_output = self._compile_check(code)
         r_compilation = 1.0 if compilation_success else 0.0
@@ -150,11 +170,11 @@ class RustCoderEnvironment(Environment):
 
         # ── Total reward ──────────────────────────────────────────────
         reward_breakdown = {
-            "Compilation":  round(r_compilation,  4),
-            "Correctness":  round(r_correctness,  4),
-            "Coverage":     round(r_coverage,     4),
-            "Elegance":     round(r_elegance,     4),
-            "Efficiency":   round(r_efficiency,   4),
+            "compilation":  round(r_compilation,  4),
+            "correctness":  round(r_correctness,  4),
+            "coverage":     round(r_coverage,     4),
+            "elegance":     round(r_elegance,     4),
+            "efficiency":   round(r_efficiency,   4),
         }
         # Calculate weighted total reward
         total_reward = round(

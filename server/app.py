@@ -58,7 +58,10 @@ def get_llm_solution(problem_desc: str):
             text = text.split("```rust")[1].split("```")[0]
         elif "```" in text:
             text = text.split("```")[1].split("```")[0]
-        return text.strip()
+        text = text.strip()
+        if not text:
+            return "// LLM Error: empty response (no code returned)."
+        return text
     except Exception as e:
         return f"// LLM Error: {e}"
 
@@ -67,12 +70,12 @@ def evaluate_single(problem_id, code=None):
     try:
         idx = int(problem_id.split(":")[0]) - 1
         problem = RustCoderEnvironment().problems[idx]
-        
+
         # 1. Get code from LLM if not provided
         solution_code = code if code else get_llm_solution(problem["description"])
-        
+
         # 2. Guard: If LLM failed, do not evaluate
-        if solution_code.startswith("// LLM Error"):
+        if not solution_code.strip() or solution_code.startswith("// LLM Error"):
             return solution_code, {"error": "LLM failed to generate a solution. Check your HF_TOKEN."}
 
         # 3. Evaluate properly
@@ -80,7 +83,7 @@ def evaluate_single(problem_id, code=None):
         # Reset to the specifically requested index
         state = env.reset(start_index=idx)
         state = env.step(RustCoderAction(code=solution_code))
-        
+
         metrics = {
             "Total Reward": f"{state.reward:.2f}",
             "Compilation": "Success" if state.compilation_success else "Failed",
@@ -96,7 +99,7 @@ def run_benchmark(progress=gr.Progress()):
         env = RustCoderEnvironment()
         rows = []
         total_score = 0.0
-        
+
         # Check if token is actually present
         test_token = os.getenv("HF_TOKEN") or os.getenv("API_KEY")
         if not test_token:
@@ -106,16 +109,16 @@ def run_benchmark(progress=gr.Progress()):
             progress(i/len(env.problems), desc=f"Benchmarking Task {i+1}...")
             problem = env.problems[i]
             code = get_llm_solution(problem["description"])
-            
+
             reward = 0.0
             compiled = "Failed (LLM Error)"
-            
+
             if not code.startswith("// LLM Error"):
                 env.reset(start_index=i)
                 state = env.step(RustCoderAction(code=code))
                 reward = state.reward
                 compiled = "Success" if state.compilation_success else "Failed"
-            
+
             rows.append([problem["id"], problem["title"], problem.get("difficulty", "N/A"), f"{reward:.2f}", compiled])
             total_score += reward
 
@@ -129,7 +132,7 @@ def run_benchmark(progress=gr.Progress()):
 def create_dashboard():
     with gr.Blocks(title="Rust Coder Evaluation Dashboard") as demo:
         gr.Markdown("# 🦀 Rust Coder: LLM Evaluation Dashboard")
-        
+
         with gr.Tab("Individual Task Evaluation"):
             with gr.Row():
                 with gr.Column(scale=1):
@@ -137,30 +140,30 @@ def create_dashboard():
                     p_list = [f"{p['id']}: {p['title']} ({p.get('difficulty', 'N/A')})" for p in p_env.problems]
                     dropdown = gr.Dropdown(choices=p_list, label="Select Question", value=p_list[0])
                     desc = gr.Markdown(value=f"### Question [{p_env.problems[0].get('difficulty', 'N/A')}]\n{p_env.problems[0]['description']}")
-                    
+
                 with gr.Column(scale=1):
                     run_llm_btn = gr.Button("Generate Solution & Evaluate", variant="primary")
                     code_display = gr.Code(label="AI Generated Solution", interactive=False)
                     results_json = gr.JSON(label="Metric Breakdown")
-                
+
             def update_desc(p_str):
                 idx = int(p_str.split(":")[0]) - 1
                 p = p_env.problems[idx]
                 return f"### Question [{p.get('difficulty', 'N/A')}]\n{p['description']}", "" # Clear solution on change
-            
+
             dropdown.change(update_desc, inputs=[dropdown], outputs=[desc, code_display])
             run_llm_btn.click(evaluate_single, inputs=[dropdown], outputs=[code_display, results_json])
 
         with gr.Tab("Full Environment Benchmark"):
             gr.Markdown("### Complete Environment Suite")
             gr.Markdown("Runs the LLM against all 10 tasks sequentially to determine the global OpenEnv score.")
-            
+
             b_summarize = gr.Button("Run Performance Benchmark", variant="stop")
             b_sum = gr.Markdown()
             b_grid = gr.Dataframe(headers=["ID", "Title", "Difficulty", "Reward", "Compiled"], label="Task Results")
-            
+
             b_summarize.click(run_benchmark, outputs=[b_sum, b_grid])
-            
+
     return demo
 
 # Final consolidated Gradio App mounted on the FastAPI server
@@ -168,7 +171,7 @@ app = gr.mount_gradio_app(openenv_app, create_dashboard(), path="/")
 
 def main(host: str = "0.0.0.0", port: int = 8000) -> None:
     """Entry point: uv run server or python -m server.app"""
-    import uvicorn  
+    import uvicorn
     uvicorn.run(app, host=host, port=port)
 
 

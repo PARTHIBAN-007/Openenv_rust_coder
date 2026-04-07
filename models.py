@@ -17,7 +17,7 @@ from pydantic import Field
 class RustCoderAction(Action):
     """Action for the Rust Coder environment - contains the Rust code to evaluate."""
 
-    code: str = Field(..., description="Rust source code to compile and run")
+    code: str = Field(default="", description="Rust source code to compile and run")
 
 
 class RustCoderObservation(Observation):
