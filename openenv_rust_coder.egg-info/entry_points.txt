@@ -1,0 +1,2 @@
+[console_scripts]
+server = rust_coder.server.app:main
